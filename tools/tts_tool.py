@@ -1772,11 +1772,30 @@ def _generate_elevenlabs(text: str, output_path: str, tts_config: Dict[str, Any]
 
     ElevenLabs = _import_elevenlabs()
     client = ElevenLabs(api_key=api_key, **_elevenlabs_environment_kwargs(el_config))
+
+    voice_settings = None
+    voice_setting_keys = {
+        "stability",
+        "similarity_boost",
+        "style",
+        "use_speaker_boost",
+        "speed",
+    }
+    configured_voice_settings = {
+        key: el_config[key]
+        for key in voice_setting_keys
+        if key in el_config and el_config[key] is not None
+    }
+    if configured_voice_settings:
+        from elevenlabs import VoiceSettings
+        voice_settings = VoiceSettings(**configured_voice_settings)
+
     audio_generator = client.text_to_speech.convert(
         text=text,
         voice_id=voice_id,
         model_id=model_id,
         output_format=output_format,
+        voice_settings=voice_settings,
     )
 
     # audio_generator yields chunks -- write them all
