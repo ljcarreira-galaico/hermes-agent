@@ -26,6 +26,47 @@ RUNTIME_INSTANCE_KEY = "hermes.relay.runtime_instance"
 _PROFILE_KEY_CACHE: dict[str, str] = {}
 
 
+def flush_subscribers(
+    relay: Any,
+    *,
+    on_success: Callable[[], Any] | None = None,
+    on_error: Callable[[BaseException], Any] | None = None,
+) -> asyncio.Task[None] | None:
+    """Flush Relay without blocking the current asyncio event loop."""
+
+    def failed(exc: BaseException) -> None:
+        if on_error is not None:
+            on_error(exc)
+
+    def succeeded() -> None:
+        if on_success is not None:
+            try:
+                on_success()
+            except Exception as exc:
+                failed(exc)
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            relay.subscribers.flush()
+        except Exception as exc:
+            failed(exc)
+        else:
+            succeeded()
+        return None
+
+    async def flush_async() -> None:
+        try:
+            await relay.subscribers.flush_async()
+        except Exception as exc:
+            failed(exc)
+        else:
+            succeeded()
+
+    return loop.create_task(flush_async())
+
+
 @dataclass
 class RelaySession:
     """One isolated Relay scope stack owned by a Hermes session."""
@@ -326,10 +367,14 @@ class RelayRuntime:
                     )
                 except Exception as exc:
                     failures.append(f"session scope close failed: {exc}")
-        try:
-            self.relay.subscribers.flush()
-        except Exception as exc:
-            failures.append(f"subscriber flush failed: {exc}")
+        flush_subscribers(
+            self.relay,
+            on_error=lambda exc: logger.warning(
+                "Hermes Relay session %s subscriber flush failed: %s",
+                session_id,
+                exc,
+            ),
+        )
         with self._sessions_lock:
             if self._sessions.get(session_id) is session:
                 self._sessions.pop(session_id, None)
@@ -704,10 +749,7 @@ class RelaySessionCoordinator:
                     # Delegated agents own one turn. Close their conversation
                     # while the active-turn guard is still held so a parent
                     # timeout fallback cannot race this terminal boundary.
-                    if (
-                        lease.parent_session_id
-                        and isinstance(lease.host, RelayRuntime)
-                    ):
+                    if lease.parent_session_id and isinstance(lease.host, RelayRuntime):
                         lease.host.unregister_subagent({
                             "child_session_id": lease.session_id
                         })
@@ -848,12 +890,7 @@ def relay_instrumentation_enabled() -> bool:
 def active_turn(session_id: str | None = None) -> RelayTurnContext | None:
     """Return a live turn only when it belongs to the active profile/session."""
     turn = current_turn()
-    if (
-        turn is None
-        or not turn.relay_enabled
-        or turn.closed
-        or turn.lease.released
-    ):
+    if turn is None or not turn.relay_enabled or turn.closed or turn.lease.released:
         return None
     if turn.lease.profile_key != current_profile_key():
         return None

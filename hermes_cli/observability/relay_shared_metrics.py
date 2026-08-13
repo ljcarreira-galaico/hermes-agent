@@ -110,9 +110,7 @@ class _MetricsSession:
     closing: bool = False
     model_calls: dict[tuple[str, str], _ModelCall] = field(default_factory=dict)
     tasks: dict[str, _TaskRun] = field(default_factory=dict)
-    tool_calls: dict[tuple[str, str, str, str], _ToolCall] = field(
-        default_factory=dict
-    )
+    tool_calls: dict[tuple[str, str, str, str], _ToolCall] = field(default_factory=dict)
     retired_turn_ids: deque[str] = field(
         default_factory=lambda: deque(maxlen=256),
     )
@@ -305,10 +303,9 @@ class _Runtime:
             if session.closing:
                 return
             if task is not None:
-                if (
-                    session.tasks.get(task.task_id) is not task
-                    or not self._event_matches_task_turn(task, event)
-                ):
+                if session.tasks.get(
+                    task.task_id
+                ) is not task or not self._event_matches_task_turn(task, event):
                     return
                 self._remember_turn(session, task, event)
             existing = session.model_calls.get(model_call_key)
@@ -528,10 +525,9 @@ class _Runtime:
             with session.lock:
                 if session.closing:
                     return
-                if (
-                    session.tasks.get(task.task_id) is not task
-                    or not self._event_matches_task_turn(task, event)
-                ):
+                if session.tasks.get(
+                    task.task_id
+                ) is not task or not self._event_matches_task_turn(task, event):
                     return
                 self._run_in_task(
                     task,
@@ -599,21 +595,18 @@ class _Runtime:
                 return
             finished = self._finish_task(session, task_id, event)
         if finished:
-            try:
-                self.relay.subscribers.flush()
-            except Exception:
-                logger.warning(
-                    "Hermes shared-metrics task flush failed",
-                    exc_info=True,
-                )
-            else:
-                self._export()
+            relay_runtime.flush_subscribers(
+                self.relay,
+                on_success=self._export,
+                on_error=lambda exc: logger.warning(
+                    "Hermes shared-metrics task flush failed: %s", exc
+                ),
+            )
 
     def close_session(self, event: dict[str, Any]) -> None:
         session = self._session(event)
         if session is None:
             return
-        failures: list[str] = []
         with session.lock:
             if session.closing:
                 return
@@ -632,21 +625,18 @@ class _Runtime:
                     },
                 )
             self._end_pending_model_calls(session, event)
-        try:
-            self.relay.subscribers.flush()
-        except Exception as exc:
-            failures.append(f"subscriber flush failed: {exc}")
-        else:
-            self._export()
+        relay_runtime.flush_subscribers(
+            self.relay,
+            on_success=self._export,
+            on_error=lambda exc: logger.warning(
+                "Hermes shared-metrics session %s subscriber flush failed: %s",
+                session.session_id,
+                exc,
+            ),
+        )
         with self._sessions_lock:
             if self._sessions.get(session.session_id) is session:
                 self._sessions.pop(session.session_id, None)
-        if failures:
-            logger.warning(
-                "Hermes shared-metrics session %s closed with errors: %s",
-                session.session_id,
-                "; ".join(failures),
-            )
 
     def shutdown(self) -> None:
         with self._sessions_lock:
@@ -656,15 +646,13 @@ class _Runtime:
             self._safe(self.close_session, {"session_id": session_id})
         if not self._registered:
             return
-        try:
-            self.relay.subscribers.flush()
-        except Exception:
-            logger.warning(
-                "Hermes shared-metrics shutdown flush failed",
-                exc_info=True,
-            )
-        else:
-            self._export()
+        relay_runtime.flush_subscribers(
+            self.relay,
+            on_success=self._export,
+            on_error=lambda exc: logger.warning(
+                "Hermes shared-metrics shutdown flush failed: %s", exc
+            ),
+        )
         self._safe(self.relay.subscribers.deregister, self._subscriber_name)
         self.host.release_managed_execution(self._subscriber_name)
         self._registered = False
